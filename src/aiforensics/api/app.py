@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -12,6 +13,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from aiforensics.config import settings
 from aiforensics.core.engine import ForensicsEngine
@@ -70,8 +72,87 @@ EXAMPLES: list[dict[str, str]] = [
 
 EXAMPLES_BY_NAME = {entry["name"]: entry for entry in EXAMPLES}
 MAX_BATCH_FILES = 8
+MAX_REQUEST_BYTES = settings.max_upload_bytes * MAX_BATCH_FILES + 2 * 1024 * 1024
+
+CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none'"
+)
+DOC_PATHS = ("/docs", "/redoc")
 
 _ANALYSIS_SEMAPHORE = asyncio.Semaphore(2)
+
+
+class RequestTooLargeError(Exception):
+    pass
+
+
+class RequestSizeLimitMiddleware:
+    """Refuse oversized bodies before multipart parts are spooled to disk."""
+
+    def __init__(self, app: ASGIApp, limit: int) -> None:
+        self.app = app
+        self.limit = limit
+        self.limit_mb = limit // (1024 * 1024)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        declared = dict(scope.get("headers") or []).get(b"content-length")
+        if declared is not None:
+            try:
+                length = int(declared)
+            except ValueError:
+                await self._reject(
+                    send, 400, "invalid_content_length", "Malformed Content-Length header."
+                )
+                return
+            if length > self.limit:
+                await self._reject(
+                    send,
+                    413,
+                    "request_too_large",
+                    f"Request body is larger than the {self.limit_mb} MB limit.",
+                )
+                return
+
+        received = 0
+
+        async def limited_receive() -> dict:
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.limit:
+                    raise RequestTooLargeError
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+    @staticmethod
+    async def _reject(send: Send, status: int, code: str, message: str) -> None:
+        body = json.dumps({"error": code, "message": message}).encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": status,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 @asynccontextmanager
@@ -92,6 +173,7 @@ app = FastAPI(
     description=settings.description,
     lifespan=lifespan,
 )
+app.add_middleware(RequestSizeLimitMiddleware, limit=MAX_REQUEST_BYTES)
 
 
 @app.middleware("http")
@@ -100,9 +182,23 @@ async def security_headers(request: Request, call_next):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if not request.url.path.startswith(DOC_PATHS):
+        response.headers["Content-Security-Policy"] = CSP
     if request.url.path.startswith("/api"):
         response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.exception_handler(RequestTooLargeError)
+async def request_too_large_handler(request: Request, exc: RequestTooLargeError):
+    return JSONResponse(
+        status_code=413,
+        content={
+            "error": "request_too_large",
+            "message": f"Request body is larger than the {MAX_REQUEST_BYTES // (1024 * 1024)} MB limit.",
+        },
+    )
 
 
 @app.exception_handler(ImageValidationError)
@@ -143,14 +239,13 @@ async def health(request: Request) -> EngineHealth:
 
 
 @app.get("/api/examples", response_model=list[ExampleImage], tags=["system"])
-async def list_examples(request: Request) -> list[ExampleImage]:
-    base = str(request.base_url).rstrip("/")
+async def list_examples() -> list[ExampleImage]:
     return [
         ExampleImage(
             name=entry["name"],
             label=entry["label"],
             kind=entry["kind"],
-            url=f"{base}/examples/{entry['file']}",
+            url=f"/examples/{entry['file']}",
         )
         for entry in EXAMPLES
     ]
@@ -218,10 +313,14 @@ async def analyze_batch(
             errors.append(
                 {"filename": upload.filename or "upload", "error": str(exc), "code": exc.code}
             )
-        except Exception as exc:  # pragma: no cover - defensive boundary
+        except Exception:  # pragma: no cover - defensive boundary
             logger.exception("Batch item failed")
             errors.append(
-                {"filename": upload.filename or "upload", "error": str(exc), "code": "internal_error"}
+                {
+                    "filename": upload.filename or "upload",
+                    "error": "Analysis failed for this file.",
+                    "code": "internal_error",
+                }
             )
 
     return BatchResult(

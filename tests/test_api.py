@@ -30,6 +30,7 @@ def test_health_and_examples(app_client):
     entries = examples.json()
     assert len(entries) == 6
     assert {entry["kind"] for entry in entries} == {"ai", "real"}
+    assert all(entry["url"].startswith("/examples/") for entry in entries)
     assert app_client.get("/examples/ai_mountain.png").status_code == 200
 
 
@@ -126,3 +127,5 @@ def test_security_headers(app_client):
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Cache-Control"] == "no-store"
+    assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+    assert response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"

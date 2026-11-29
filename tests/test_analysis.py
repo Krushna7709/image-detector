@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from PIL import Image
 
+from aiforensics.analysis.clip_embedder import CLIP_MEAN, CLIP_STD, clip_preprocess
 from aiforensics.analysis.heuristic import HeuristicAnalyzer
 from aiforensics.analysis.localization import (
     HeuristicLocalizer,
@@ -22,6 +24,13 @@ from aiforensics.schemas import EditRegion
 
 def _rgb(image_factory) -> np.ndarray:
     return load_image(image_factory(), "sample.png", settings).analysis_rgb
+
+
+def test_clip_preprocess_uses_224_square_and_clip_normalization():
+    values = clip_preprocess(Image.new("RGB", (400, 300), (0, 0, 0)))
+    assert values.shape == (3, 224, 224)
+    assert values.dtype == np.float32
+    assert np.allclose(values[:, 0, 0], -CLIP_MEAN / CLIP_STD, atol=1e-6)
 
 
 def test_heuristic_signals_and_ranges(image_factory):

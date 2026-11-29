@@ -224,6 +224,7 @@ The image runs as a non-root user and exposes a health check on `/api/health`.
 | `IMAGE_DETECTOR_CNN_PATH` | `<model_dir>/cnn_detector.pt` | CNN detector |
 | `IMAGE_DETECTOR_LOCALIZER_PATH` | `<model_dir>/localizer.pt` | U-Net localizer |
 | `IMAGE_DETECTOR_CLIP_MODEL` | `openai/clip-vit-base-patch32` | CLIP backbone id |
+| `IMAGE_DETECTOR_CLIP_ONNX_PATH` | `<model_dir>/clip_vision.onnx` | CPU fallback backbone when torch cannot load |
 | `IMAGE_DETECTOR_CLIP_DEVICE` | `auto` | `auto`, `cpu` or `cuda` |
 
 The CNN takes precedence over the linear head when both exist. Missing or failed artifacts degrade gracefully to the classical engine and say so in the report.

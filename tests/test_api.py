@@ -128,4 +128,5 @@ def test_security_headers(app_client):
     assert response.headers["X-Frame-Options"] == "DENY"
     assert response.headers["Cache-Control"] == "no-store"
     assert "default-src 'self'" in response.headers["Content-Security-Policy"]
+    assert "img-src 'self' data: blob:" in response.headers["Content-Security-Policy"]
     assert response.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"

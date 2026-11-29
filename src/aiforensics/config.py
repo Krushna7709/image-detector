@@ -50,6 +50,9 @@ class Settings:
     localizer_path: Path = field(
         default_factory=lambda: _model_file("IMAGE_DETECTOR_LOCALIZER_PATH", "localizer.pt")
     )
+    clip_onnx_path: Path = field(
+        default_factory=lambda: _model_file("IMAGE_DETECTOR_CLIP_ONNX_PATH", "clip_vision.onnx")
+    )
 
     clip_model_name: str = os.getenv("IMAGE_DETECTOR_CLIP_MODEL", "openai/clip-vit-base-patch32")
     clip_device: str = os.getenv("IMAGE_DETECTOR_CLIP_DEVICE", "auto")

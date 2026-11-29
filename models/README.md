@@ -6,6 +6,7 @@ ignored by git because they are large and dataset-dependent.
 | File | Produced by | Purpose |
 | --- | --- | --- |
 | `detector.joblib` | `python -m aiforensics.training.train_detector` | CLIP features + calibrated logistic detector |
+| `clip_vision.onnx` | Transformers.js export of `openai/clip-vit-base-patch32` | CPU CLIP backbone used when torch is unavailable or blocked |
 | `attribution.joblib` | `python -m aiforensics.training.train_attribution` | Open-set generator attribution |
 | `cnn_detector.pt` | `python -m aiforensics.training.train_cnn` | CNN detector with Grad-CAM |
 | `localizer.pt` | `python -m aiforensics.training.train_localizer` | U-Net edit localiser |

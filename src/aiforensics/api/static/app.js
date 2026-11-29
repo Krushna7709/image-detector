@@ -48,6 +48,28 @@ const toggleHeat = $("toggleHeat");
 const toggleBoxes = $("toggleBoxes");
 const heatOpacity = $("heatOpacity");
 const toastEl = $("toast");
+const appShell = $("appShell");
+const contextPanel = $("contextPanel");
+const contextToggle = $("contextToggle");
+const contextClose = $("contextClose");
+const contextScrim = $("contextScrim");
+const contextStatus = $("contextStatus");
+const contextFile = $("contextFile");
+const contextFileMeta = $("contextFileMeta");
+const contextResult = $("contextResult");
+const contextVerdict = $("contextVerdict");
+const contextVerdictMeta = $("contextVerdictMeta");
+const contextEngine = $("contextEngine");
+const contextLocalizer = $("contextLocalizer");
+const contextClip = $("contextClip");
+const stageNodes = [$("stageUpload"), $("stageAnalyze"), $("stageEvidence")];
+const navLinks = [...document.querySelectorAll("[data-nav]")];
+const contextMedia = window.matchMedia("(max-width: 1180px)");
+const VERDICT_COPY = {
+  ai_generated: "AI-generated",
+  real: "Real photo",
+  uncertain: "Inconclusive",
+};
 
 let selectedFile = null;
 let currentAnalysis = null;
@@ -55,6 +77,8 @@ let busy = false;
 let toastTimer = null;
 let loadingTimer = null;
 let previewUrl = null;
+let contextOpen = false;
+let contextReturnFocus = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -86,6 +110,80 @@ function showToast(message) {
   toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 5200);
 }
 
+function setStage(index) {
+  stageNodes.forEach((node, nodeIndex) => {
+    node.classList.toggle("is-active", nodeIndex === index);
+    node.classList.toggle("is-complete", nodeIndex < index);
+  });
+}
+
+function setSessionStatus(text, state = "") {
+  contextStatus.textContent = text;
+  contextStatus.classList.remove("is-busy", "is-complete");
+  if (state) contextStatus.classList.add(state);
+}
+
+function setContextFile(name, meta) {
+  contextFile.textContent = name;
+  contextFileMeta.textContent = meta;
+}
+
+function resetContextResult() {
+  contextResult.classList.add("hidden", "is-ai", "is-real", "is-uncertain");
+  contextVerdict.textContent = "";
+  contextVerdictMeta.textContent = "";
+}
+
+function resetContextSession() {
+  setContextFile("No image selected", "Upload or choose a sample");
+  setStage(0);
+  setSessionStatus("Ready");
+  resetContextResult();
+}
+
+function setContextOpen(open, returnFocus = false) {
+  if (open && !contextMedia.matches) return;
+  contextOpen = open;
+  appShell.classList.toggle("context-open", open);
+  contextScrim.classList.toggle("hidden", !open);
+  contextToggle.setAttribute("aria-expanded", String(open));
+  contextPanel.inert = contextMedia.matches && !open;
+  document.body.style.overflow = open ? "hidden" : "";
+  if (open) {
+    contextReturnFocus = document.activeElement;
+    requestAnimationFrame(() => contextClose.focus());
+  } else if (returnFocus && contextReturnFocus instanceof HTMLElement) {
+    contextReturnFocus.focus();
+    contextReturnFocus = null;
+  }
+}
+
+function syncContextAvailability() {
+  if (!contextMedia.matches) {
+    contextOpen = false;
+    appShell.classList.remove("context-open");
+    contextScrim.classList.add("hidden");
+    contextToggle.setAttribute("aria-expanded", "false");
+    document.body.style.overflow = "";
+  }
+  contextPanel.inert = contextMedia.matches && !contextOpen;
+}
+
+function setActiveNav(name) {
+  navLinks.forEach((link) => {
+    const active = link.dataset.nav === name;
+    link.classList.toggle("is-active", active);
+    if (active) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  });
+}
+
+function titleCase(value) {
+  return String(value || "")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 async function requestJson(url, options) {
   let response;
   try {
@@ -114,11 +212,19 @@ function setBusy(value) {
   if (stressBtn) stressBtn.disabled = value || !currentAnalysis;
 }
 
-function startLoading() {
+function startLoading(source) {
   loadingCard.classList.remove("hidden");
   howGrid.classList.add("hidden");
   results.classList.add("hidden");
   hideIntakeResult();
+  setStage(1);
+  setSessionStatus("Analyzing", "is-busy");
+  resetContextResult();
+  if (source.kind === "file") {
+    setContextFile(source.file.name, `${humanSize(source.file.size)} · ready for analysis`);
+  } else {
+    setContextFile(source.label || source.name, "Bundled sample · ready for analysis");
+  }
   loadingCard.scrollIntoView({ behavior: "smooth", block: "center" });
   let index = 0;
   loadingText.textContent = LOADING_STEPS[0];
@@ -152,17 +258,26 @@ async function runAnalysis(source) {
   if (busy) return;
   busy = true;
   setBusy(true);
-  startLoading();
+  startLoading(source);
   try {
     const result = await analyzeSource(source, distortionSelect.value);
     currentAnalysis = { source, result, distortion: distortionSelect.value };
     renderResult(result);
     results.classList.remove("hidden");
+    setActiveNav("evidence");
     results.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
     showToast(error.message);
-    if (currentAnalysis) results.classList.remove("hidden");
-    else howGrid.classList.remove("hidden");
+    if (currentAnalysis) {
+      results.classList.remove("hidden");
+      setStage(2);
+      setSessionStatus("Complete", "is-complete");
+    } else {
+      howGrid.classList.remove("hidden");
+      setStage(source.kind === "file" || source.kind === "example" ? 1 : 0);
+      setSessionStatus("Ready");
+      setActiveNav("workspace");
+    }
   } finally {
     stopLoading();
     busy = false;
@@ -180,7 +295,26 @@ function renderResult(result) {
   renderNotes(result);
   renderReport(result);
   renderIntakeResult(result);
+  renderContextResult(result);
   resetStress();
+}
+
+function renderContextResult(result) {
+  const { verdict } = result;
+  const kind = `is-${verdict.label === "ai_generated" ? "ai" : verdict.label}`;
+  contextResult.classList.remove("hidden", "is-ai", "is-real", "is-uncertain");
+  contextResult.classList.add(kind);
+  contextVerdict.textContent = VERDICT_COPY[verdict.label] || "Inconclusive";
+  contextVerdictMeta.textContent =
+    `P(AI) ${pct(verdict.ai_probability)} · confidence ${pct(verdict.confidence)} · ` +
+    `${result.elapsed_ms} ms`;
+  setContextFile(
+    result.filename,
+    `${result.metadata.format}, ${result.metadata.width} × ${result.metadata.height} · ` +
+      `${humanSize(result.metadata.file_size_bytes)}`
+  );
+  setStage(2);
+  setSessionStatus("Complete", "is-complete");
 }
 
 function renderVerdict(result) {
@@ -520,6 +654,11 @@ function selectFile(file) {
   fileRow.classList.remove("hidden");
   setPreview(file);
   hideIntakeResult();
+  setContextFile(file.name, `${humanSize(file.size)} · ready for analysis`);
+  setStage(1);
+  setSessionStatus("Ready");
+  resetContextResult();
+  setActiveNav("workspace");
   dropzone.querySelector(".dz-title").textContent = "Image ready";
   dropzone.querySelector(".dz-sub").textContent = "Click to choose a different image";
 }
@@ -530,6 +669,7 @@ function clearFile() {
   fileRow.classList.add("hidden");
   clearPreview();
   hideIntakeResult();
+  if (!currentAnalysis) resetContextSession();
   dropzone.querySelector(".dz-title").textContent = "Drop an image here";
   dropzone.querySelector(".dz-sub").textContent = "or click to browse. JPEG, PNG, WEBP, TIFF. Up to 15 MB";
 }
@@ -545,11 +685,14 @@ function resetAll() {
   stopLoading();
   howGrid.classList.remove("hidden");
   resetStress();
+  resetContextSession();
+  setActiveNav("workspace");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 async function loadHealth() {
   const chip = $("engineChip");
+  chip.classList.remove("is-live", "is-warn");
   try {
     const health = await requestJson("/api/health");
     chip.classList.add("is-live");
@@ -559,9 +702,15 @@ async function loadHealth() {
     chip.title =
       `Image Detector v${health.version}, localizer: ${health.localizer}, ` +
       `CLIP backbone ${health.clip_loaded ? "loaded" : "not loaded"} (${health.clip_backbone})`;
+    contextEngine.textContent = titleCase(health.detector);
+    contextLocalizer.textContent = titleCase(health.localizer);
+    contextClip.textContent = health.clip_loaded ? titleCase(health.clip_backbone) : "Not loaded";
   } catch {
     chip.classList.add("is-warn");
     $("engineChipText").textContent = "engine offline";
+    contextEngine.textContent = "Offline";
+    contextLocalizer.textContent = "Unavailable";
+    contextClip.textContent = "Unavailable";
   }
 }
 
@@ -585,7 +734,7 @@ async function loadExamples() {
       card.append(image, tag, name);
       card.addEventListener("click", () => {
         if (busy) return;
-        runAnalysis({ kind: "example", name: example.name });
+        runAnalysis({ kind: "example", name: example.name, label: example.label });
       });
       exampleGrid.appendChild(card);
     }
@@ -633,6 +782,56 @@ heatOpacity.addEventListener("input", applyViewerLayers);
 $("stressBtn").addEventListener("click", runStress);
 $("downloadJson").addEventListener("click", downloadJson);
 $("resetBtn").addEventListener("click", resetAll);
+$("sidebarNewBtn").addEventListener("click", resetAll);
+$("resetTopBtn").addEventListener("click", resetAll);
 
+contextToggle.addEventListener("click", () => setContextOpen(!contextOpen));
+contextClose.addEventListener("click", () => setContextOpen(false, true));
+contextScrim.addEventListener("click", () => setContextOpen(false, true));
+contextMedia.addEventListener("change", syncContextAvailability);
+
+navLinks.forEach((link) => {
+  link.addEventListener("click", (event) => {
+    const nav = link.dataset.nav;
+    if (nav === "evidence" && results.classList.contains("hidden")) {
+      event.preventDefault();
+      showToast("Analyze an image first, then the evidence report will appear here.");
+      dropzone.focus();
+      return;
+    }
+    if (nav === "method" && howGrid.classList.contains("hidden")) {
+      howGrid.classList.remove("hidden");
+    }
+    setActiveNav(nav);
+    if (contextMedia.matches && contextOpen) setContextOpen(false);
+  });
+});
+
+intakeResult.querySelector(".text-link").addEventListener("click", () => setActiveNav("evidence"));
+
+document.addEventListener("keydown", (event) => {
+  if (!contextOpen) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    setContextOpen(false, true);
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = [...contextPanel.querySelectorAll("a[href], button:not([disabled]), input:not([disabled])")]
+    .filter((node) => node.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+
+resetContextSession();
+syncContextAvailability();
 loadHealth();
 loadExamples();
